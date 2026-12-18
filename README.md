@@ -267,6 +267,12 @@ The bridge reads the weight on a scale's pan and gives it to the host
 scan a spool's tag, set the spool on the scale, and its weight goes to
 Spoolman, which takes the empty spool off and keeps what is left.
 
+Once the bridge is plugged into the printer, LaneTag for Klipper's scale
+page (`http://<printer>/server/lanetag/scale`, also in Mainsail's sidebar)
+does everything below without `bridgectl.py`: it sets up the scale, zeroes
+and calibrates it, and saves a spool's empty, full or current weight. On
+the printer's screen, LaneTag for HelixScreen has the same buttons.
+
 **Load cell through an HX711** (any board). Wire the HX711's VCC and GND
 to 3.3 V and GND, DOUT and SCK to two free GPIOs. The pins may not be ones
 the reader uses: with `chip: auto` the bridge probes every bus, so set
