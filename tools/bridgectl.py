@@ -6,6 +6,8 @@ is, change its settings, or print the tags it sees.
     python bridgectl.py --port /dev/ttyACM0 config
     python bridgectl.py --port /dev/ttyACM0 config chip=rc522 ss=7
     python bridgectl.py --port /dev/cu.usbmodem1101 scan
+    python bridgectl.py --port COM6 config scale=hx711 hx_dout=3 hx_sck=4
+    python bridgectl.py --port COM6 weigh
 
 Needs pyserial (pip install pyserial). The bridge speaks the PN532 HSU
 protocol; its own commands are described in docs/protocol.md."""
@@ -132,20 +134,28 @@ def cmd_info(link, args):
                                                       fields.get("protocol")))
     print("Reader: %s (setting: %s)%s" % (fields.get("reader"), fields.get("setting"),
                                           ", ISO 15693" if vicinity else ""))
+    if "scale" in fields:
+        print("Scale: %s" % fields["scale"])
 
 
 def parse_value(text):
     if text in ("true", "false"):
         return text == "true"
-    try:
-        return int(text)
-    except ValueError:
-        return text
+    for kind in (int, float):
+        try:
+            return kind(text)
+        except ValueError:
+            pass
+    return text
 
 
 def cmd_config(link, args):
     if not args.settings:
-        print(json.dumps(json.loads(link.command(0xF6).decode()), indent=2))
+        settings = json.loads(link.command(0xF6).decode())
+        if "scale" in settings:
+            # Protocol 2: the scale's settings come separately (01).
+            settings.update(json.loads(link.command(0xF6, b"\x01").decode()))
+        print(json.dumps(settings, indent=2))
         return
     changes = {}
     for item in args.settings:
@@ -213,6 +223,67 @@ def cmd_scan(link, args):
         pass
 
 
+def scale_status(link):
+    return json.loads(link.command(0xFC).decode())
+
+
+def describe_weight(status):
+    if status.get("state") == "off":
+        return "no scale set up (config scale=hx711 or scale=bluetooth)"
+    text = "%s %s" % (status.get("device") or status.get("source"), status.get("state"))
+    if "grams" in status:
+        text += ": %d g%s" % (status["grams"], "" if status.get("settled") else " (moving)")
+    elif status.get("needs_zero"):
+        text += ": empty the pan and run tare"
+    elif status.get("calibrated") is False:
+        text += ": not calibrated (tare, then calibrate <grams>)"
+    if status.get("error"):
+        text += "  [%s]" % status["error"]
+    return text
+
+
+def cmd_weigh(link, args):
+    if not args.watch:
+        status = scale_status(link)
+        print(json.dumps(status, indent=2) if args.json else describe_weight(status))
+        return
+    last = None
+    try:
+        while True:
+            line = describe_weight(scale_status(link))
+            if line != last:
+                print(line)
+                last = line
+            time.sleep(0.3)
+    except KeyboardInterrupt:
+        pass
+
+
+def cmd_scales(link, args):
+    found = json.loads(link.command(0xFC, b"\x01").decode())
+    if not found:
+        print("No Bluetooth scales seen in the last minute (scale=bluetooth must be set).")
+    for s in found:
+        print("%-24s %s  %4d dBm  %s" % (s.get("name") or "(no name)", s.get("address"), s.get("rssi", 0),
+                                         s.get("why", "")))
+
+
+def scale_control(link, command):
+    resp = link.command(0xFE, json.dumps(command).encode(), timeout=3.0)
+    if resp[0] != 0:
+        sys.exit("refused: " + resp[1:].decode("utf-8", "replace"))
+
+
+def cmd_tare(link, args):
+    scale_control(link, {"tare": True})
+    print("Tared.")
+
+
+def cmd_calibrate(link, args):
+    scale_control(link, {"calibrate": args.grams})
+    print("Calibrated: %s" % describe_weight(scale_status(link)))
+
+
 def cmd_ports(args):
     for port in list_ports.comports():
         if port.vid is None:
@@ -232,6 +303,13 @@ def main():
     sub.add_parser("reset-config", help="go back to the board's default settings")
     sub.add_parser("restart", help="restart the bridge")
     sub.add_parser("scan", help="print tags as they come")
+    weigh = sub.add_parser("weigh", help="show the weight on the scale")
+    weigh.add_argument("--watch", action="store_true", help="keep showing it as it changes")
+    weigh.add_argument("--json", action="store_true", help="the bridge's whole scale status")
+    sub.add_parser("scales", help="list the Bluetooth scales the bridge sees")
+    sub.add_parser("tare", help="zero the scale (empty pan)")
+    calibrate = sub.add_parser("calibrate", help="HX711: a known weight is on the pan")
+    calibrate.add_argument("grams", type=float)
     args = parser.parse_args()
     if args.command == "ports":
         cmd_ports(args)
@@ -244,7 +322,8 @@ def main():
         sys.exit(str(exc))
     try:
         {"info": cmd_info, "config": cmd_config, "reset-config": cmd_reset_config,
-         "restart": cmd_restart, "scan": cmd_scan}[args.command](link, args)
+         "restart": cmd_restart, "scan": cmd_scan, "weigh": cmd_weigh, "scales": cmd_scales,
+         "tare": cmd_tare, "calibrate": cmd_calibrate}[args.command](link, args)
     except BridgeError as exc:
         sys.exit(str(exc))
     finally:

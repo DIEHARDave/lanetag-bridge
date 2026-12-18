@@ -66,6 +66,9 @@ int main(int argc, char **argv) {
 
     loadConfig(config);
     backend.begin(config);
+    // A mock HX711 scale with 765 g on the pan (FC / FE).
+    config.scale = ScaleSource::Hx711;
+    emu.setScale(&fakeScale);
     pumpFn = pump;
     while (true) {
         pump();

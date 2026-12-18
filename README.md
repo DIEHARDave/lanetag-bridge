@@ -15,6 +15,11 @@ chip are used: **a PN532 on a serial port**. Software that already works
 with a PN532 over UART works with the bridge unchanged: libnfc, nfcpy,
 LaneTag for Klipper, the Adafruit/Seeed PN532 libraries, and so on.
 
+It can also read a **scale** next to the reader: a load cell wired
+through an **HX711** (every board) or a **Bluetooth kitchen scale** (ESP32
+boards with Bluetooth). LaneTag for Klipper then sends a scanned spool's
+weight to Spoolman, with no Wi-Fi on the reader. See [Scale](#scale).
+
 **When to use it:** if a ready-made USB PN532 reader does what you need,
 buy that; it is usually cheaper and simpler. The bridge is for a reader
 chip that has no USB version (a PN5180, the one that can read ISO 15693
@@ -254,6 +259,48 @@ SLIX/SLIX2 tags (OpenPrintTag). PN532 software doesn't know these
 commands, so it needs a few lines added to use them. LaneTag for Klipper's PN532
 reader doesn't use them yet.
 
+## Scale
+
+The bridge reads the weight on a scale's pan and gives it to the host
+(`FC ScaleStatus`, [docs/protocol.md](docs/protocol.md)). With
+[LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper#scale-on-the-usb-bridge),
+scan a spool's tag, set the spool on the scale, and its weight goes to
+Spoolman, which takes the empty spool off and keeps what is left.
+
+**Load cell through an HX711** (any board). Wire the HX711's VCC and GND
+to 3.3 V and GND, DOUT and SCK to two free GPIOs. The pins may not be ones
+the reader uses: with `chip: auto` the bridge probes every bus, so set
+`chip` to your reader first. For example, an ESP32-C3 SuperMini with a
+PN532 on I2C (6/7):
+
+```sh
+python tools/bridgectl.py --port COM6 config chip=pn532_i2c scale=hx711 hx_dout=3 hx_sck=4
+python tools/bridgectl.py --port COM6 tare            # pan empty
+python tools/bridgectl.py --port COM6 calibrate 500   # a 500 g weight on the pan
+python tools/bridgectl.py --port COM6 weigh --watch
+```
+
+**Bluetooth kitchen scale** (classic ESP32, S3, C3, C6; not the S2 or the
+XIAO boards). The scales [SpoolKid](https://github.com/marko-p/SpoolKid)
+reads: Renpho ES-SNG01, Etekcity nutrition scales, "CA" scales (Futula,
+AccuWeight) and AiLink/Elink scales.
+
+```sh
+python tools/bridgectl.py --port COM6 config scale=bluetooth scale_name=ES-SNG01
+python tools/bridgectl.py --port COM6 scales          # scales the bridge sees
+python tools/bridgectl.py --port COM6 weigh --watch
+```
+
+`scale_name` is the scale's name (or the start of it) or its Bluetooth
+address. Renpho scales tare from the bridge (`tare`); AiLink scales can't
+be told, so the bridge learns their zero from the empty pan (`tare` with
+the pan empty, or wait a few seconds). Other scales use their own Tare
+button.
+
+Status: built for every board; never run with a load cell or a
+Bluetooth scale yet. The Bluetooth and frame code comes from LaneTag
+Station Wi-Fi, where the Renpho works.
+
 ## Settings
 
 `tools/bridgectl.py` talks to the bridge over the same port (needs
@@ -266,6 +313,7 @@ python tools/bridgectl.py --port COM6 config          # show settings
 python tools/bridgectl.py --port COM6 config chip=rc522 ss=7 rst=-1
 python tools/bridgectl.py --port COM6 reset-config    # board defaults
 python tools/bridgectl.py --port COM6 scan            # print tags as they come
+python tools/bridgectl.py --port COM6 weigh           # the weight on the scale
 ```
 
 | Key | Values |
@@ -273,6 +321,9 @@ python tools/bridgectl.py --port COM6 scan            # print tags as they come
 | `chip` | `auto` (PN532 I2C, PN532 UART, PN5180, RC522, in that order), `pn532_i2c`, `pn532_uart`, `rc522`, `pn5180` |
 | `sda`, `scl`, `rx`, `tx`, `sck`, `miso`, `mosi`, `ss`, `rst`, `busy` | GPIO numbers, -1 for not wired |
 | `led`, `led_active_low` | status LED, -1 for none |
+| `scale` | `off`, `hx711`, `bluetooth` ([Scale](#scale)) |
+| `hx_dout`, `hx_sck` | HX711 pins |
+| `scale_name` | Bluetooth scale's name or address |
 
 Settings are kept in flash and the bridge restarts to apply them. On the
 XIAO SAMD21 they live in the program flash, so a firmware upload resets

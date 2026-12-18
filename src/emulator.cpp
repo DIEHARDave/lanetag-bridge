@@ -45,6 +45,8 @@ constexpr uint8_t ISO15693_EXCHANGE = 0xF4;
 constexpr uint8_t GET_CONFIG = 0xF6;
 constexpr uint8_t SET_CONFIG = 0xF8;
 constexpr uint8_t RESTART = 0xFA;
+constexpr uint8_t SCALE_STATUS = 0xFC;
+constexpr uint8_t SCALE_CONTROL = 0xFE;
 
 // Status bytes (UM0701-02, table 15)
 constexpr uint8_t ST_OK = 0x00;
@@ -60,6 +62,9 @@ constexpr uint16_t CIU_BIT_FRAMING = 0x633D;
 constexpr uint8_t TFI_HOST = 0xD4;
 constexpr uint8_t TFI_PN532 = 0xD5;
 constexpr size_t MAX_DATA = 262;         // largest response data
+// Largest response data in a normal (not extended) frame: the bridge's JSON
+// answers stay within it, so any PN532 host can read them.
+constexpr size_t NORMAL_DATA = 253;
 // A frame that stops arriving half way is dropped after this long.
 constexpr uint32_t STALE_FRAME_MS = 100;
 constexpr uint32_t RAW_TIMEOUT_MS = 50;
@@ -71,7 +76,8 @@ const uint8_t FIRMWARE[] = {0x32, 0x01, 0x06, 0x07};
 const uint32_t BAUD_RATES[] = {9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1288000};
 
 const uint8_t MAGIC[] = {'R', 'F', 'I', 'D', 'N', 'F', 'C', '2', 'U', 'S', 'B'};
-constexpr uint8_t PROTOCOL_VERSION = 1;
+// 2: ScaleStatus and ScaleControl (FC, FE).
+constexpr uint8_t PROTOCOL_VERSION = 2;
 
 // The UID as the host may give it in InListPassiveTarget's InitiatorData:
 // with the cascade tags (0x88) of a 7 or 10 byte UID, as libnfc sends it.
@@ -227,6 +233,8 @@ bool Emulator::waitAborted(uint32_t ms) {
     uint32_t start = millis();
     while (millis() - start < ms) {
         if (aborted()) return true;
+        // A host waiting for a card keeps the scale read.
+        if (background_) background_();
         delay(1);
     }
     return aborted();
@@ -315,12 +323,16 @@ int Emulator::handle(uint8_t cmd, const uint8_t *p, size_t len, uint8_t *out) {
     case ISO15693_EXCHANGE:
         return iso15693Exchange(p, len, out);
     case GET_CONFIG:
-        return getConfig(out);
+        return getConfig(p, len, out);
     case SET_CONFIG:
         return setConfig(p, len, out);
     case RESTART:
         restart_ = true;
         return 0;
+    case SCALE_STATUS:
+        return scaleStatus(p, len, out);
+    case SCALE_CONTROL:
+        return scaleControl(p, len, out);
 
     // Handled here even with a PN532 behind the bridge.
     case IN_LIST_PASSIVE_TARGET:
@@ -648,9 +660,13 @@ int Emulator::bridgeInfo(uint8_t *out) {
         code = name == "PN532" ? 1 : name == "RC522" ? 2 : name == "PN5180" ? 3 : 0;
     }
     out[pos++] = code;
-    out[pos++] = chip && chip->hasIso15693() ? 0x01 : 0x00;
+    // Bit 0: ISO 15693 (PN5180). Bit 1: a scale is set up (FC gives its
+    // weight). Bit 2: the firmware reads Bluetooth scales.
+    out[pos++] = (chip && chip->hasIso15693() ? 0x01 : 0x00) |
+                 (scale_ && config_.scale != ScaleSource::Off ? 0x02 : 0x00) | (BLE_SCALE_BUILT ? 0x04 : 0x00);
     String text = String("firmware=") + FIRMWARE_VERSION + ";board=" + BRIDGE_BOARD +
-                  ";reader=" + backend_.describe() + ";setting=" + chipSettingName(config_.chip);
+                  ";reader=" + backend_.describe() + ";setting=" + chipSettingName(config_.chip) +
+                  ";scale=" + scaleSourceName(config_.scale);
     size_t n = min((size_t)text.length(), MAX_DATA - pos);
     memcpy(out + pos, text.c_str(), n);
     return pos + n;
@@ -685,10 +701,12 @@ int Emulator::iso15693Exchange(const uint8_t *p, size_t len, uint8_t *out) {
     return n + 1;
 }
 
-int Emulator::getConfig(uint8_t *out) {
+int Emulator::getConfig(const uint8_t *p, size_t len, uint8_t *out) {
     JsonDocument doc;
-    configToJson(config_, doc.to<JsonObject>());
-    return serializeJson(doc, (char *)out, MAX_DATA);
+    // No parameter: the reader's settings; 01: the scale's.
+    bool scale = len >= 1 && p[0] == 0x01;
+    configToJson(config_, doc.to<JsonObject>(), scale ? ConfigPart::Scale : ConfigPart::Reader);
+    return serializeJson(doc, (char *)out, NORMAL_DATA);
 }
 
 int Emulator::setConfig(const uint8_t *p, size_t len, uint8_t *out) {
@@ -706,7 +724,7 @@ int Emulator::setConfig(const uint8_t *p, size_t len, uint8_t *out) {
     out[0] = !error.length() ? ST_OK : 0x01;
     // The new settings apply after a restart, which follows the answer.
     restart_ = !error.length();
-    size_t n = min((size_t)error.length(), MAX_DATA - 1);
+    size_t n = min((size_t)error.length(), NORMAL_DATA - 1);
     memcpy(out + 1, error.c_str(), n);
     return n + 1;
 }
@@ -740,4 +758,41 @@ void Emulator::writeRegister(uint16_t address, uint8_t value) {
         }
     }
     if (regCount_ < sizeof(regs_) / sizeof(regs_[0])) regs_[regCount_++] = {address, value};
+}
+
+int Emulator::scaleStatus(const uint8_t *p, size_t len, uint8_t *out) {
+    if (!scale_) return -1;
+    JsonDocument doc;
+    if (len >= 1 && p[0] == 0x01) {
+        // The Bluetooth scales nearby, as many as fit.
+        JsonArray list = doc.to<JsonArray>();
+        scale_->nearby(list);
+        while (list.size() && measureJson(doc) > NORMAL_DATA) list.remove(list.size() - 1);
+    } else {
+        JsonObject status = doc.to<JsonObject>();
+        scale_->status(status);
+        for (const char *key : {"error", "address", "device"})
+            if (measureJson(doc) > NORMAL_DATA) status.remove(key);
+    }
+    return serializeJson(doc, (char *)out, NORMAL_DATA);
+}
+
+int Emulator::scaleControl(const uint8_t *p, size_t len, uint8_t *out) {
+    if (!scale_) return -1;
+    JsonDocument doc;
+    String error;
+    if (deserializeJson(doc, (const char *)p, len) || !doc.is<JsonObject>()) {
+        error = "the command must be a JSON object";
+    } else if (doc["tare"] == true) {
+        error = scale_->tare();
+    } else if (!doc["calibrate"].isNull()) {
+        if (!doc["calibrate"].is<float>()) error = "calibrate takes the known weight in grams";
+        else error = scale_->calibrate(doc["calibrate"].as<float>());
+    } else {
+        error = "the command is tare or calibrate";
+    }
+    out[0] = !error.length() ? ST_OK : 0x01;
+    size_t n = min((size_t)error.length(), NORMAL_DATA - 1);
+    memcpy(out + 1, error.c_str(), n);
+    return n + 1;
 }

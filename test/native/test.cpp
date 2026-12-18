@@ -227,6 +227,37 @@ Backend backend;
 Emulator emu(host, backend, config, nullptr);
 int failures = 0;
 
+// A scale that answers with fixed values, for FC and FE.
+struct FakeScale : ScaleLink {
+    int grams = 765;
+    bool settled = true;
+    String tareError;
+    float calibrated = 0;
+    void status(JsonObject out) override {
+        out["source"] = "hx711";
+        out["state"] = "connected";
+        out["device"] = "HX711";
+        out["grams"] = grams;
+        out["settled"] = settled;
+        out["moves"] = 3;
+        out["error"] = std::string(300, 'x');      // too long: dropped
+    }
+    void nearby(JsonArray out) override {
+        for (int i = 0; i < 6; i++) {
+            JsonObject o = out.add<JsonObject>();
+            o["name"] = "ES-SNG01 scale number " + std::to_string(i);
+            o["address"] = "cf:ea:05:19:31:7" + std::to_string(i);
+            o["rssi"] = -50 - i;
+            o["why"] = "name looks like a scale";
+        }
+    }
+    String tare() override { return tareError; }
+    String calibrate(float g) override {
+        calibrated = g;
+        return "";
+    }
+} fakeScale;
+
 #define CHECK(cond)                                                     \
     do {                                                                \
         if (!(cond)) {                                                  \
@@ -402,7 +433,7 @@ int main() {
     CHECK(cmd(0x8C, {0x00}, d) == 3);
 
     // Bridge commands
-    CHECK(cmd(0xF0, {}, d) == 0 && d.size() > 14 && memcmp(d.data(), "RFIDNFC2USB", 11) == 0 && d[11] == 1 && d[12] == 2);
+    CHECK(cmd(0xF0, {}, d) == 0 && d.size() > 14 && memcmp(d.data(), "RFIDNFC2USB", 11) == 0 && d[11] == 2 && d[12] == 2);
     printf("info: %.*s\n", (int)d.size() - 14, (const char *)d.data() + 14);
     CHECK(cmd(0xF2, {}, d) == 0 && d == Bytes({0x00}));                          // no ISO 15693
     mock.iso15693 = true;
@@ -420,6 +451,45 @@ int main() {
     Config reloaded;
     loadConfig(reloaded);
     CHECK(reloaded.chip == ChipSetting::Pn5180 && reloaded.busy == 12);
+
+    // Scale commands: none set: syntax error, as on a PN532.
+    CHECK(cmd(0xFC, {}, d) == 3);
+    emu.setScale(&fakeScale);
+    CHECK(cmd(0xFC, {}, d) == 0 && d.size() <= 253);
+    std::string status(d.begin(), d.end());
+    printf("scale: %s\n", status.c_str());
+    CHECK(status.find("\"grams\":765") != std::string::npos && status.find("\"error\"") == std::string::npos);
+    CHECK(cmd(0xFC, {0x01}, d) == 0 && d.size() <= 253 && d[0] == '[');
+    printf("nearby: %.*s\n", (int)d.size(), (const char *)d.data());
+    std::string tare = "{\"tare\":true}";
+    CHECK(cmd(0xFE, Bytes(tare.begin(), tare.end()), d) == 0 && d == Bytes({0x00}));
+    fakeScale.tareError = "the scale is not connected";
+    CHECK(cmd(0xFE, Bytes(tare.begin(), tare.end()), d) == 0 && d[0] == 1 && d.size() == 27);
+    std::string cal = "{\"calibrate\":500}";
+    CHECK(cmd(0xFE, Bytes(cal.begin(), cal.end()), d) == 0 && d == Bytes({0x00}) && fakeScale.calibrated == 500);
+    std::string what = "{\"spin\":1}";
+    CHECK(cmd(0xFE, Bytes(what.begin(), what.end()), d) == 0 && d[0] == 1);
+
+    // Scale settings: the reader half and the scale half of F6, each in a
+    // normal frame; HX711 pins may not sit on a bus the reader uses.
+    CHECK(cmd(0xF6, {}, d) == 0 && std::string(d.begin(), d.end()).find("\"scale\":\"off\"") != std::string::npos);
+    CHECK(cmd(0xF6, {0x01}, d) == 0 && std::string(d.begin(), d.end()).find("hx_dout") != std::string::npos &&
+          std::string(d.begin(), d.end()).find("\"sda\"") == std::string::npos);
+    printf("scale config: %.*s\n", (int)d.size(), (const char *)d.data());
+    config = reloaded;                  // as after the restart: PN5180, busy 12
+    ESP.restarted = false;
+    std::string clash = "{\"scale\":\"hx711\",\"hx_dout\":12,\"hx_sck\":40}";   // 12 is busy (PN5180)
+    CHECK(cmd(0xF8, Bytes(clash.begin(), clash.end()), d) == 0 && d[0] == 1 && !ESP.restarted);
+    printf("refused: %.*s\n", (int)d.size() - 1, (const char *)d.data() + 1);
+    std::string hx = "{\"scale\":\"hx711\",\"hx_dout\":40,\"hx_sck\":41,\"hx_factor\":-412.5,\"hx_offset\":-8000}";
+    CHECK(cmd(0xF8, Bytes(hx.begin(), hx.end()), d) == 0 && d == Bytes({0x00}) && ESP.restarted);
+    loadConfig(reloaded);
+    CHECK(reloaded.scale == ScaleSource::Hx711 && reloaded.hxDout == 40 && reloaded.hxSck == 41 &&
+          reloaded.hxFactor == -412.5f && reloaded.hxOffset == -8000 && reloaded.busy == 12);
+    std::string ble = "{\"scale\":\"bluetooth\"}";
+    CHECK(cmd(0xF8, Bytes(ble.begin(), ble.end()), d) == 0 && d[0] == 1);    // no HAS_BLE_SCALE here
+    config = reloaded;
+    CHECK(cmd(0xF0, {}, d) == 0 && d[11] == 2 && (d[13] & 0x02));
 
     if (failures) printf("%d FAILED\n", failures);
     else printf("all passed\n");

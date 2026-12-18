@@ -9,6 +9,7 @@
 #include "backend.h"
 #include "config.h"
 #include "emulator.h"
+#include "scale.h"
 
 #if ARDUINO_USB_CDC_ON_BOOT || defined(ARDUINO_ARCH_SAMD) || defined(ARDUINO_ARCH_RP2040)
 #define HOST_IS_UART 0
@@ -29,6 +30,7 @@ std::function<void(uint32_t)> setHostBaud =
     nullptr;
 #endif
 Emulator emulator(Serial, backend, config, setHostBaud);
+Scale scale;
 
 // The LED: off while the reader waits, lit while the host has a card
 // selected, blinking slowly when no reader chip answers.
@@ -63,11 +65,15 @@ void setup() {
         digitalWrite(config.led, config.ledActiveLow ? HIGH : LOW);
     }
     backend.begin(config);
+    scale.begin(config);
+    emulator.setScale(&scale);
+    emulator.setBackground([] { scale.loop(); });
 }
 
 void loop() {
     emulator.poll();
     if (emulator.idle()) backend.service();
+    scale.loop();
     updateLed();
     delay(1);
 }

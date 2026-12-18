@@ -8,8 +8,8 @@
 //   of the chip (InListPassiveTarget, InDataExchange with MIFARE Classic
 //   authentication and writes, InCommunicateThru, InAutoPoll, ...).
 //
-// Commands 0xF0-0xFA are the bridge's own (docs/protocol.md): bridge info,
-// ISO 15693 on the PN5180, and settings. A real PN532 answers them with a
+// Commands 0xF0-0xFE are the bridge's own (docs/protocol.md): bridge info,
+// ISO 15693 on the PN5180, settings, and the scale. A real PN532 answers them with a
 // syntax error, which tells the two apart.
 #pragma once
 
@@ -17,6 +17,7 @@
 #include <functional>
 
 #include "backend.h"
+#include "scale_link.h"
 
 class Emulator {
 public:
@@ -24,6 +25,11 @@ public:
     // the link is USB CDC, where the baud rate means nothing.
     Emulator(Stream &host, Backend &backend, Config &config, std::function<void(uint32_t)> setBaud)
         : host_(host), backend_(backend), config_(config), setBaud_(setBaud) {}
+
+    // The scale behind FC and FE; without one they answer a syntax error.
+    void setScale(ScaleLink *scale) { scale_ = scale; }
+    // Run while a command waits for a card (the scale keeps reading).
+    void setBackground(std::function<void()> fn) { background_ = fn; }
 
     // Call often: reads the host's bytes and answers complete frames.
     void poll();
@@ -61,8 +67,10 @@ private:
     int bridgeInfo(uint8_t *out);
     int iso15693Inventory(uint8_t *out);
     int iso15693Exchange(const uint8_t *p, size_t len, uint8_t *out);
-    int getConfig(uint8_t *out);
+    int getConfig(const uint8_t *p, size_t len, uint8_t *out);
     int setConfig(const uint8_t *p, size_t len, uint8_t *out);
+    int scaleStatus(const uint8_t *p, size_t len, uint8_t *out);
+    int scaleControl(const uint8_t *p, size_t len, uint8_t *out);
     void releaseTarget();
 
     uint8_t readRegister(uint16_t address) const;
@@ -72,6 +80,8 @@ private:
     Backend &backend_;
     Config &config_;
     std::function<void(uint32_t)> setBaud_;
+    ScaleLink *scale_ = nullptr;
+    std::function<void()> background_;
 
     uint8_t rx_[300];
     size_t rxLen_ = 0;

@@ -70,10 +70,10 @@ No parameters. Answer:
 | Bytes | |
 |---|---|
 | 11 | `RFIDNFC2USB` (ASCII) |
-| 1 | protocol version, 1 |
+| 1 | protocol version: 2 (1 before the scale commands) |
 | 1 | reader chip: 0 none answering, 1 PN532, 2 RC522, 3 PN5180 |
-| 1 | flags: bit 0, ISO 15693 commands work (PN5180) |
-| rest | ASCII `key=value` pairs separated by `;`: `firmware`, `board` (the ESP32 type), `reader` (chip, firmware, bus), `setting` (the chip setting) |
+| 1 | flags: bit 0, ISO 15693 commands work (PN5180); bit 1, a scale is set up (`scale` is not `off`); bit 2, the firmware reads Bluetooth scales |
+| rest | ASCII `key=value` pairs separated by `;`: `firmware`, `board` (the ESP32 type), `reader` (chip, firmware, bus), `setting` (the chip setting), `scale` (`off`, `hx711` or `bluetooth`) |
 
 ### F2 Iso15693Inventory (PN5180 only)
 
@@ -92,12 +92,21 @@ flags byte on.
 
 ### F6 GetConfig
 
-No parameters. Answer: the settings as JSON text, for example
+No parameters: the reader's settings as JSON text, for example
 
 ```json
 {"chip":"auto","sda":6,"scl":7,"rx":20,"tx":21,"sck":4,"miso":5,"mosi":3,
- "ss":1,"rst":0,"busy":10,"led":8,"led_active_low":true}
+ "ss":1,"rst":0,"busy":10,"led":8,"led_active_low":true,"scale":"off"}
 ```
+
+Parameter `01` (protocol 2): the scale's settings, for example
+
+```json
+{"scale":"hx711","scale_name":"ES-SNG01","scale_zero":-1,"scale_zero_device":"",
+ "hx_dout":3,"hx_sck":4,"hx_offset":-81234,"hx_factor":-412.5}
+```
+
+The two halves are separate so each answer fits a normal PN532 frame.
 
 ### F8 SetConfig
 
@@ -115,7 +124,50 @@ reason as text, and nothing changes.
 | `rst` | RC522 / PN5180 reset, -1 when not wired |
 | `busy` | PN5180 BUSY |
 | `led`, `led_active_low` | status LED, -1 for none |
+| `scale` | `off`, `hx711` (a load cell through an HX711) or `bluetooth` (a Bluetooth kitchen scale; ESP32 boards other than the S2) |
+| `hx_dout`, `hx_sck` | HX711 DOUT and SCK. They may not be pins the reader setting uses (with `chip` `auto`, every bus's pins) or the LED |
+| `hx_offset`, `hx_factor` | HX711 raw reading of the empty pan and raw counts per gram; `tare` and `calibrate` (FE) set them |
+| `scale_name` | Bluetooth: the scale's name, or the start of it, or its address (default `ES-SNG01`, the Renpho) |
+| `scale_zero`, `scale_zero_device` | AiLink scales: the learned zero and the scale it belongs to (-1: not known) |
 
 ### FA Restart
 
 No parameters. Answers, then restarts.
+
+### FC ScaleStatus (protocol 2)
+
+No parameters: the scale and the weight on its pan as JSON text, for
+example
+
+```json
+{"source":"bluetooth","state":"connected","device":"ES-SNG01",
+ "address":"cf:ea:05:19:31:76","family":"Renpho","grams":765,"settled":true,
+ "age":120,"moves":12,"can_tare":true}
+```
+
+| Key | |
+|---|---|
+| `source` | `off`, `hx711` or `bluetooth` |
+| `state` | `off`; HX711: `connected` or `no_answer`; Bluetooth: `searching`, `connecting` or `connected` |
+| `device`, `address`, `family` | the scale's name, Bluetooth address and frame format (`Renpho`, `Etekcity`, `CA`, `AiLink`, `HX711`) |
+| `grams`, `settled` | the weight on the pan, and whether it has stopped moving; missing while not known |
+| `age` | milliseconds since the weight was read |
+| `moves` | counts the times the weight moved. A host that sent a weight can tell from it whether the spool was lifted since |
+| `needs_zero` | AiLink scales: the zero is not learned yet (empty the pan, then `tare`) |
+| `calibrated` | HX711: `false` until `calibrate` |
+| `can_tare` | `tare` can work now |
+| `error` | why the scale is not connected, when known |
+
+Parameter `01`: the Bluetooth scales seen in the last minute, likely ones
+first, as many as fit: `[{"name","address","rssi","why"}, ...]`.
+
+The bridge only reads the weight. What to do with it is the host's choice:
+LaneTag for Klipper sends a scanned spool's weight to Spoolman.
+
+### FE ScaleControl (protocol 2)
+
+Parameters: a JSON object, `{"tare": true}` (zero the scale with the pan
+empty: the HX711 reading, Renpho's tare command, or the AiLink zero) or
+`{"calibrate": <grams>}` (HX711: a known weight is on the pan). Answer:
+`00`; or `01` and the reason as text. The settings it changes are saved;
+the bridge does not restart.

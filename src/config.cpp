@@ -17,7 +17,7 @@ namespace {
 // magic tells a saved record from an erased one.
 struct StoredConfig {
     uint32_t magic;
-    char text[384];
+    char text[640];
 };
 constexpr uint32_t STORED_MAGIC = 0x6E663275;   // "nf2u"
 #if defined(ARDUINO_ARCH_SAMD)
@@ -83,6 +83,7 @@ constexpr bool LED_LOW = false;
 #endif
 
 const char *const CHIP_NAMES[] = {"auto", "pn532_i2c", "pn532_uart", "rc522", "pn5180"};
+const char *const SCALE_NAMES[] = {"off", "hx711", "bluetooth"};
 
 void setDefaults(Config &config) {
     config = Config();
@@ -114,7 +115,39 @@ bool pin(JsonVariantConst value, int &out) {
     return true;
 }
 
+// Why the HX711 pins cannot be used, or "": both set, apart, and on no pin
+// the reader setting uses (auto probes every bus) or the LED.
+String hxPinClash(const Config &c) {
+    if (c.hxDout < 0 || c.hxSck < 0) return "the HX711 needs hx_dout and hx_sck";
+    if (c.hxDout == c.hxSck) return "hx_dout and hx_sck must be two pins";
+    bool any = c.chip == ChipSetting::Auto;
+    bool i2c = any || c.chip == ChipSetting::Pn532I2C;
+    bool uart = any || c.chip == ChipSetting::Pn532Uart;
+    bool spi = any || c.chip == ChipSetting::Rc522 || c.chip == ChipSetting::Pn5180;
+    bool busy = any || c.chip == ChipSetting::Pn5180;
+    struct Use {
+        bool on;
+        const char *key;
+        int pin;
+    } uses[] = {{i2c, "sda", c.sda},   {i2c, "scl", c.scl},   {uart, "rx", c.rx},     {uart, "tx", c.tx},
+                {spi, "sck", c.sck},   {spi, "miso", c.miso}, {spi, "mosi", c.mosi}, {spi, "ss", c.ss},
+                {spi, "rst", c.rst},   {busy, "busy", c.busy}, {true, "led", c.led}};
+    for (const char *key : {"hx_dout", "hx_sck"}) {
+        int p = strcmp(key, "hx_dout") == 0 ? c.hxDout : c.hxSck;
+        for (const Use &u : uses)
+            if (u.on && u.pin == p)
+                return String(key) + " is GPIO " + p + ", which " + u.key + " uses; pick a free pin" +
+                       (any ? ", or set chip to your reader so the other buses' pins are free" : "");
+    }
+    return "";
+}
+
 }  // namespace
+
+const char *scaleSourceName(ScaleSource source) {
+    size_t i = (size_t)source;
+    return i < sizeof(SCALE_NAMES) / sizeof(SCALE_NAMES[0]) ? SCALE_NAMES[i] : "?";
+}
 
 const char *chipSettingName(ChipSetting chip) {
     size_t i = (size_t)chip;
@@ -211,20 +244,31 @@ void resetConfig() {
 }
 #endif
 
-void configToJson(const Config &config, JsonObject out) {
-    out["chip"] = chipSettingName(config.chip);
-    out["sda"] = config.sda;
-    out["scl"] = config.scl;
-    out["rx"] = config.rx;
-    out["tx"] = config.tx;
-    out["sck"] = config.sck;
-    out["miso"] = config.miso;
-    out["mosi"] = config.mosi;
-    out["ss"] = config.ss;
-    out["rst"] = config.rst;
-    out["busy"] = config.busy;
-    out["led"] = config.led;
-    out["led_active_low"] = config.ledActiveLow;
+void configToJson(const Config &config, JsonObject out, ConfigPart part) {
+    if (part != ConfigPart::Scale) {
+        out["chip"] = chipSettingName(config.chip);
+        out["sda"] = config.sda;
+        out["scl"] = config.scl;
+        out["rx"] = config.rx;
+        out["tx"] = config.tx;
+        out["sck"] = config.sck;
+        out["miso"] = config.miso;
+        out["mosi"] = config.mosi;
+        out["ss"] = config.ss;
+        out["rst"] = config.rst;
+        out["busy"] = config.busy;
+        out["led"] = config.led;
+        out["led_active_low"] = config.ledActiveLow;
+    }
+    out["scale"] = scaleSourceName(config.scale);
+    if (part == ConfigPart::Reader) return;
+    out["scale_name"] = config.scaleName;
+    out["scale_zero"] = config.scaleZero;
+    out["scale_zero_device"] = config.scaleZeroDevice;
+    out["hx_dout"] = config.hxDout;
+    out["hx_sck"] = config.hxSck;
+    out["hx_offset"] = config.hxOffset;
+    out["hx_factor"] = config.hxFactor;
 }
 
 String configFromJson(Config &config, JsonObjectConst in) {
@@ -250,6 +294,50 @@ String configFromJson(Config &config, JsonObjectConst in) {
     if (!low.isNull()) {
         if (!low.is<bool>()) return "led_active_low must be true or false";
         next.ledActiveLow = low.as<bool>();
+    }
+
+    JsonVariantConst scale = in["scale"];
+    if (!scale.isNull()) {
+        const char *name = scale.as<const char *>();
+        bool found = false;
+        for (size_t i = 0; name && i < sizeof(SCALE_NAMES) / sizeof(SCALE_NAMES[0]); i++) {
+            if (strcmp(name, SCALE_NAMES[i]) == 0) {
+                next.scale = (ScaleSource)i;
+                found = true;
+            }
+        }
+        if (!found) return "scale must be off, hx711 or bluetooth";
+    }
+    JsonVariantConst scaleName = in["scale_name"];
+    if (!scaleName.isNull()) {
+        if (!scaleName.is<const char *>() || !strlen(scaleName.as<const char *>()) ||
+            strlen(scaleName.as<const char *>()) > 40)
+            return "scale_name must be the scale's name (or its start) or address, up to 40 characters";
+        next.scaleName = scaleName.as<const char *>();
+    }
+    JsonVariantConst zero = in["scale_zero"];
+    if (!zero.isNull()) {
+        if (!zero.is<int32_t>() || zero.as<int32_t>() < -1 || zero.as<int32_t>() > 0xFFFF)
+            return "scale_zero must be -1 or 0-65535";
+        next.scaleZero = zero.as<int32_t>();
+    }
+    JsonVariantConst zeroDevice = in["scale_zero_device"];
+    if (!zeroDevice.isNull()) {
+        if (!zeroDevice.is<const char *>() || strlen(zeroDevice.as<const char *>()) > 20)
+            return "scale_zero_device must be a Bluetooth address";
+        next.scaleZeroDevice = zeroDevice.as<const char *>();
+    }
+    if (!pin(in["hx_dout"], next.hxDout)) return "hx_dout must be a GPIO number or -1";
+    if (!pin(in["hx_sck"], next.hxSck)) return "hx_sck must be a GPIO number or -1";
+    JsonVariantConst offset = in["hx_offset"];
+    if (!offset.isNull()) {
+        if (!offset.is<int32_t>()) return "hx_offset must be a whole number";
+        next.hxOffset = offset.as<int32_t>();
+    }
+    JsonVariantConst factor = in["hx_factor"];
+    if (!factor.isNull()) {
+        if (!factor.is<float>()) return "hx_factor must be a number";
+        next.hxFactor = factor.as<float>();
     }
 
 #if defined(ARDUINO_ARCH_RP2040)
@@ -278,6 +366,12 @@ String configFromJson(Config &config, JsonObjectConst in) {
     if (spi && (next.sck < 0 || next.miso < 0 || next.mosi < 0 || next.ss < 0))
         return "the RC522 and PN5180 need sck, miso, mosi and ss";
     if (next.chip == ChipSetting::Pn5180 && next.busy < 0) return "the PN5180 needs busy";
+    if (next.scale == ScaleSource::Bluetooth && !BLE_SCALE_BUILT)
+        return "this board has no Bluetooth; use scale=hx711 for a wired load cell";
+    if (next.scale == ScaleSource::Hx711) {
+        String clash = hxPinClash(next);
+        if (clash.length()) return clash;
+    }
     config = next;
     return "";
 }
