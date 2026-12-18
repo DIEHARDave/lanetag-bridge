@@ -15,16 +15,26 @@ chip are used: **a PN532 on a serial port**. Software that already works
 with a PN532 over UART works with the bridge unchanged: libnfc, nfcpy,
 LaneTag for Klipper, the Adafruit/Seeed PN532 libraries, and so on.
 
-It can also read a **scale** next to the reader: a load cell wired
-through an **HX711** (every board) or a **Bluetooth kitchen scale** (ESP32
-boards with Bluetooth). LaneTag for Klipper then sends a scanned spool's
-weight to Spoolman, with no Wi-Fi on the reader. See [Scale](#scale).
+It also **adds a scale to your printer**: wire a load cell through an
+**HX711** to the bridge and plug it into the printer's USB. LaneTag for
+Klipper sends a scanned spool's weight to Spoolman, and its scale page and
+LaneTag for HelixScreen save empty, full and current spool weights. No
+Wi-Fi needed. See [Scale](#scale).
 
-**When to use it:** if a ready-made USB PN532 reader does what you need,
-buy that; it is usually cheaper and simpler. The bridge is for a reader
-chip that has no USB version (a PN5180, the one that can read ISO 15693
-tags such as OpenPrintTag), or for a reader board and ESP32 you already
-have.
+**When to use it:**
+
+- **Adding a scale.** The main use. Already have a USB reader? Keep it:
+  the bridge sits next to it, just for the scale, and needs no reader
+  chip. An AFC or MMU that reads the tags itself? Weigh by lane instead.
+- **A reader chip without USB of its own** (RC522, PN5180), or a reader
+  board and ESP32 you already have.
+- **Just need a tag reader?** Buy a ready-made one: a USB PN532 board, or
+  an ACR1552U for OpenPrintTag (the bridge's PN5180 can't read
+  OpenPrintTag in LaneTag for Klipper yet). Cheaper and simpler.
+- **Bluetooth kitchen scale:** works on ESP32 boards with Bluetooth, but if
+  the printer is on Wi-Fi anyway, a [LaneTag Station
+  Wi-Fi](https://github.com/DIEHARDave/LaneTag) with the same scale is
+  simpler.
 
 Part of the LaneTag family, next to
 [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) (the printer
@@ -270,8 +280,13 @@ Spoolman, which takes the empty spool off and keeps what is left.
 Once the bridge is plugged into the printer, LaneTag for Klipper's scale
 page (`http://<printer>/server/lanetag/scale`, also in Mainsail's sidebar)
 does everything below without `bridgectl.py`: it sets up the scale, zeroes
-and calibrates it, and saves a spool's empty, full or current weight. On
-the printer's screen, LaneTag for HelixScreen has the same buttons.
+and calibrates it, and saves a spool's empty, full or current weight, for
+the last scanned spool or a lane's spool. On the printer's screen, LaneTag
+for HelixScreen has the same buttons.
+
+![LaneTag for Klipper's scale page](docs/images/scale-page.png)
+
+![LaneTag for HelixScreen's scale screen](docs/images/helix-scale-screen.png)
 
 **Load cell through an HX711** (any board). Wire the HX711's VCC and GND
 to 3.3 V and GND, DOUT and SCK to two free GPIOs. The pins may not be ones
@@ -303,9 +318,11 @@ be told, so the bridge learns their zero from the empty pan (`tare` with
 the pan empty, or wait a few seconds). Other scales use their own Tare
 button.
 
-Status: built for every board; never run with a load cell or a
-Bluetooth scale yet. The Bluetooth and frame code comes from LaneTag
-Station Wi-Fi, where the Renpho works.
+Status: a Renpho ES-SNG01 on an ESP32-C3 works with LaneTag for Klipper
+on an AD5X (Z-Mod), alone and next to a USB PN532: zero, empty, full and
+current weights from the scale page and LaneTag for HelixScreen. Not yet
+run with a load cell (HX711). `bridgectl.py` on macOS: opening the port
+restarts an ESP32-C3, so the first command can go unanswered; run it again.
 
 ## Settings
 
