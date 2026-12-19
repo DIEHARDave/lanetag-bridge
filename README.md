@@ -90,9 +90,19 @@ Use a native-USB board if the host must work without any driver. On S3
 boards with two USB connectors, use the one marked **USB** (wired to the
 ESP32 itself), not **UART**.
 
-The C3, C6 and S3 USB port also has a JTAG interface. Windows may list it
+The C3 and C6 USB port also has a JTAG interface. Windows may list it
 as a device with no driver; that interface is only for debugging, and the
 serial port works without it.
+
+**USB name.** On the ESP32-S2, ESP32-S3, XIAO SAMD21 and XIAO RP2350 the
+port's USB product name is **LaneTag Bridge**, so LaneTag for Klipper 0.15
+and later opens it without being told the port. The C3 and C6 run the port
+on the chip's USB Serial/JTAG controller, whose name ("USB JTAG/serial debug
+unit") can't be changed, and classic ESP32 boards show their USB-UART chip:
+pick those ports once on the printer (`NFC_FIND_READER`) or name them with
+`device:`. The S3 build runs its port through TinyUSB for this (it used the
+USB Serial/JTAG controller before): after updating, a board that shows no
+port is flashed with **BOOT** held while plugging it in, like the S2.
 
 ## Hardware
 
@@ -192,7 +202,7 @@ settings take GPIO numbers:
 pio run -e esp32-c3 -t upload       # or esp32-s3, esp32-s2, esp32-c6, esp32dev, xiao-samd21, xiao-rp2350
 ```
 
-On the S2, hold **BOOT (0)** while plugging the board in the first time.
+On the S2 and S3, hold **BOOT (0)** while plugging the board in the first time.
 After that, `pio run -t upload` resets it itself. The C6 env uses the
 pioarduino platform (Arduino core 3), which PlatformIO downloads the first
 time.
@@ -236,7 +246,7 @@ Point the software at the serial port as you would for a PN532 on UART at
 
 | Software | Setting |
 |---|---|
-| [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper#usb-bridge-for-pn532-rc522-and-pn5180) (lanetag-nfc; Klipper printers: Flashforge on Zmod or Kiln OS, FLSUN T1, others) | `reader: auto` or `reader: pn532` (finds `303A` and CP210x/CH340 ports itself), or `device: /dev/ttyACM0` |
+| [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper#usb-bridge-for-pn532-rc522-and-pn5180) (lanetag-nfc; Klipper printers: Flashforge on Zmod or Kiln OS, FLSUN T1, others) | `reader: auto` (0.15 and later: finds a port named LaneTag Bridge by itself; pick any other once with `NFC_FIND_READER`), or `device: /dev/ttyACM0` |
 | libnfc | `device.connstring = "pn532_uart:/dev/ttyACM0"` (Windows: `pn532_uart:COM6`) |
 | nfcpy | `tty:ACM0:pn532` (Linux), `tty:usbmodem1101:pn532` (macOS), `com:COM6:pn532` (Windows) |
 | Adafruit_PN532 / PN532 (Seeed) | the HSU/UART constructor on that port |
